@@ -27,6 +27,7 @@ python simulate_mirage.py --output results
 
 | 檔案 | 內容 |
 | --- | --- |
+| [PDF 報告](report.pdf) | 新版公式排版、光路圖、距離條件與誤差分析 |
 | [report.docx](report.docx) | 物理原理、假設、推導、結果和文獻 |
 | [profile.png](results/profile.png) | 溫度與折射率的高度剖面 |
 | [rays.png](results/rays.png) | 不同視線俯角、溫度梯度的光線比較 |
