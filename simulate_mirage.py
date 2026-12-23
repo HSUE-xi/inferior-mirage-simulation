@@ -3,9 +3,11 @@
 import argparse
 import csv
 from dataclasses import dataclass
+from functools import partial
 from math import (
     atan2, cos, degrees, exp, log, radians, sin, sqrt, tan,
 )
+from os import environ
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
@@ -16,6 +18,7 @@ AMBIENT_T = 303.15
 AMBIENT_REFRACTIVITY = 2.62e-4
 REFRACTIVITY_CONSTANT = AMBIENT_T * AMBIENT_REFRACTIVITY
 COLORS = ("#116D86", "#CA692C", "#637149", "#78558F", "#536479")
+OUTCOME_LABELS = {"sky": "折回天空", "ground": "撞到路面", "range": "未確認離開近地層"}
 
 
 @dataclass(frozen=True)
@@ -202,13 +205,30 @@ def write_csv(path, rows):
         writer.writerows(rows)
 
 
-def plot(title, xlabel, ylabel, xlim, ylim, series, x_ticks, y_ticks):
+def plot_fonts(font_path=None):
+    """Find a font with Traditional Chinese glyphs for the chart labels."""
+    candidates = ((font_path, 0),) if font_path is not None else (
+        (Path(environ.get("WINDIR", "C:/Windows")) / "Fonts" / "msjh.ttc", 0),
+        ("NotoSansCJKtc-Regular.otf", 0),
+        ("NotoSansTC-Regular.ttf", 0),
+        ("NotoSansCJK-Regular.ttc", 3),
+        ("/System/Library/Fonts/PingFang.ttc", 0),
+        ("/System/Library/Fonts/STHeiti Medium.ttc", 0),
+    )
+    for filename, index in candidates:
+        try:
+            small = ImageFont.truetype(str(filename), size=23, index=index)
+        except OSError:
+            continue
+        return small, small.font_variant(size=26), small.font_variant(size=33)
+    raise OSError("找不到可用的繁體中文字型。請用 --font 指定 TTF、OTF 或 TTC 字型檔。")
+
+
+def plot(title, xlabel, ylabel, xlim, ylim, series, x_ticks, y_ticks, *, fonts):
     """Render one labeled panel with Pillow so the script needs one package."""
     image = Image.new("RGB", (1000, 610), "#FFFFFF")
     draw = ImageDraw.Draw(image)
-    small = ImageFont.load_default(size=21)
-    label = ImageFont.load_default(size=23)
-    large = ImageFont.load_default(size=29)
+    small, label, large = fonts
     left, right, top, bottom = 124, 945, 72, 426
     ink, muted = "#183042", "#485B67"
 
@@ -227,7 +247,7 @@ def plot(title, xlabel, ylabel, xlim, ylim, series, x_ticks, y_ticks):
         x, _ = pixel(tick, 0)
         draw.line((x, top, x, bottom), fill="#EDF0F2", width=2)
         draw.text((x, bottom + 10), name, anchor="mt", font=small, fill=muted)
-    for name, color, points in series:
+    for _, color, points in series:
         visible = [pixel(x, y) for x, y in points
                    if xlim[0] <= x <= xlim[1] and ylim[0] <= y <= ylim[1]]
         if len(visible) > 1:
@@ -238,15 +258,18 @@ def plot(title, xlabel, ylabel, xlim, ylim, series, x_ticks, y_ticks):
     draw.line((left, top, left, bottom, right, bottom), fill=ink, width=2)
     draw.text(((left + right) / 2, bottom + 46), xlabel,
               anchor="mt", font=label, fill=ink)
-    vertical = Image.new("RGBA", (bottom - top, 33))
-    ImageDraw.Draw(vertical).text(((bottom - top) / 2, 16), ylabel,
+    vertical = Image.new("RGBA", (bottom - top, 40))
+    ImageDraw.Draw(vertical).text(((bottom - top) / 2, 20), ylabel,
                                  font=label, fill=ink, anchor="mm")
     vertical = vertical.rotate(90, expand=True)
     image.paste(vertical, (12, top), vertical)
-    for index, (name, color, _) in enumerate(series):
-        x, y = left + (index % 2) * 410, 520 + (index // 2) * 27
-        draw.line((x, y + 10, x + 24, y + 10), fill=color, width=5)
-        draw.text((x + 35, y), name, fill=ink, font=small)
+    for index, (name, color, points) in enumerate(series):
+        x, y = left + (index % 2) * 410, 532 + (index // 2) * 29
+        if len(points) == 1:
+            draw.ellipse((x + 7, y - 5, x + 17, y + 5), fill=color)
+        else:
+            draw.line((x, y, x + 24, y), fill=color, width=5)
+        draw.text((x + 35, y), name, fill=ink, font=small, anchor="lm")
     return image
 
 
@@ -264,15 +287,16 @@ def combine(images, path, side_by_side=False):
     figure.save(path, optimize=True)
 
 
-def make_figures(directory, atmosphere, cases, convergence):
+def make_figures(directory, atmosphere, cases, convergence, fonts=None):
+    draw_panel = partial(plot, fonts=fonts if fonts is not None else plot_fonts())
     elevations = [sample / 100 for sample in range(201)]
     profile = [
-        plot("Air temperature near the road", "Temperature (°C)", "Height (m)",
-             (29, 61), (0, 2), [("Modeled temperature", COLORS[1],
+        draw_panel("近地空氣溫度剖面", "氣溫（攝氏度）", "離地高度（公尺）",
+             (29, 61), (0, 2), [("模擬氣溫", COLORS[1],
               [(atmosphere.temperature(z) - 273.15, z) for z in elevations])],
              ticks((30, 40, 50, 60)), ticks((0, 0.5, 1, 1.5, 2))),
-        plot("Dry-air refractivity", "(n − 1) × 10⁶", "Height (m)",
-             (236, 264), (0, 2), [("Constant-pressure model", COLORS[0],
+        draw_panel("近地乾空氣折射度剖面", "折射度（百萬分之一）", "離地高度（公尺）",
+             (236, 264), (0, 2), [("定壓折射度模型", COLORS[0],
               [((atmosphere.index(z) - 1) * 1e6, z) for z in elevations])],
              ticks((240, 245, 250, 255, 260)), ticks((0, 0.5, 1, 1.5, 2))),
     ]
@@ -281,15 +305,15 @@ def make_figures(directory, atmosphere, cases, convergence):
     angles, gradients = [], []
     for angle, color in zip((0.12, 0.22, 0.34, 0.48), COLORS):
         ray = trace_ray(atmosphere, 1.6, radians(angle), 4200)
-        angles.append((f"{angle:.2f}° / {ray.outcome}", color, ray.points))
+        angles.append((f"俯角 {angle:.2f}°｜{OUTCOME_LABELS[ray.outcome]}", color, ray.points))
     for excess, color in zip((0, 10, 20, 30, 45), COLORS):
         ray = trace_ray(Atmosphere(excess), 1.6, radians(0.30), 4200)
-        gradients.append((f"ΔT = {excess} K / {ray.outcome}", color, ray.points))
+        gradients.append((f"溫差 {excess} K｜{OUTCOME_LABELS[ray.outcome]}", color, ray.points))
     combine([
-        plot("Changing the viewing angle", "Horizontal distance (m)", "Height (m)",
+        draw_panel("觀測俯角對光路的影響", "水平距離（公尺）", "離地高度（公尺）",
              (0, 850), (0, 3.25), angles, ticks((0, 200, 400, 600, 800)),
              ticks((0, 1, 2, 3))),
-        plot("Changing the temperature gradient", "Horizontal distance (m)", "Height (m)",
+        draw_panel("近地溫差對光路的影響", "水平距離（公尺）", "離地高度（公尺）",
              (0, 850), (0, 3.25), gradients, ticks((0, 200, 400, 600, 800)),
              ticks((0, 1, 2, 3))),
     ], directory / "rays.png")
@@ -308,15 +332,16 @@ def make_figures(directory, atmosphere, cases, convergence):
             x = target * sample / 100
             radius_at_x = (EARTH_RADIUS + row["eye_m"]) * cos(dip) / cos(x / EARTH_RADIUS - dip)
             sight_line.append((x / 1000, max(0.0, radius_at_x - EARTH_RADIUS)))
-        panels.append(plot(
-            f"Curved Earth | apparent position {target / 1000:g} km",
-            "Distance along road (km)", "Height above road (m)",
+        distance_label = f"{target:g} 公尺" if target < 1000 else f"{target / 1000:g} 公里"
+        panels.append(draw_panel(
+            f"球形路面：表觀距離 {distance_label}",
+            "沿路面距離（公里）", "離地高度（公尺）",
             (0, upper_distance / 1000), (0, upper_height),
             [
-                ("Straight sight line", "#A6B2BD", sight_line),
-                ("Actual ray", color, [(x / 1000, z) for x, z in ray.points]),
-                ("Apparent point", "#CA692C", [(target / 1000, 0)]),
-                ("Ray turning point", "#78558F", [(ray.turn[0] / 1000, ray.turn[1])]),
+                ("視線直線延長", "#A6B2BD", sight_line),
+                ("實際折射光路", color, [(x / 1000, z) for x, z in ray.points]),
+                ("表觀積水位置", "#CA692C", [(target / 1000, 0)]),
+                ("光線折返點", "#78558F", [(ray.turn[0] / 1000, ray.turn[1])]),
             ],
             [(upper_distance * i / 5000, f"{upper_distance * i / 5000:.2f}")
              for i in range(6)],
@@ -328,13 +353,13 @@ def make_figures(directory, atmosphere, cases, convergence):
     thickness = [row["layer_m"] for row in reversed(convergence)]
     rows = list(reversed(convergence))
     log_ticks = [(log(value), f"{value * 1000:g}") for value in thickness]
-    figure = plot(
-        "Turning-height convergence", "Layer thickness (mm)", "Height error (mm)",
+    figure = draw_panel(
+        "折返高度誤差收斂", "分層厚度（毫米）", "高度誤差（毫米）",
         (log(thickness[0]), log(thickness[-1])), (log(0.005), log(100)),
         [
-            ("Measured absolute error", COLORS[0], [(log(row["layer_m"]),
+            ("高度絕對誤差", COLORS[0], [(log(row["layer_m"]),
               log(1000 * row["height_error_m"])) for row in rows]),
-            ("Half-layer bound", COLORS[1], [(log(row["layer_m"]),
+            ("半層厚上界", COLORS[1], [(log(row["layer_m"]),
               log(1000 * row["height_error_bound_m"])) for row in rows]),
         ],
         log_ticks, [(log(value), f"{value:g}") for value in (0.01, 0.1, 1, 10, 100)],
@@ -346,14 +371,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path("results"),
                         help="directory for generated PNG and CSV files")
+    parser.add_argument("--font", type=Path, help="繁體中文圖表字型檔（TTF、OTF 或 TTC）")
     args = parser.parse_args()
+    try:
+        fonts = plot_fonts(args.font)
+    except OSError as error:
+        parser.error(str(error))
     args.output.mkdir(parents=True, exist_ok=True)
     atmosphere = Atmosphere()
     distances, cases = distance_cases(atmosphere)
     convergence = convergence_cases(atmosphere)
     write_csv(args.output / "distance_cases.csv", distances)
     write_csv(args.output / "convergence.csv", convergence)
-    make_figures(args.output, atmosphere, cases, convergence)
+    make_figures(args.output, atmosphere, cases, convergence, fonts=fonts)
     for row in distances:
         print(f"{row['target_m']:>5} m  {row['geometry']:<6}  "
               f"eye {row['eye_m']:>4g} m  {row['result']}")
